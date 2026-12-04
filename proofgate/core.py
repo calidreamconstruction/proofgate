@@ -23,9 +23,9 @@ Anchor laws (a completion is refused unless ALL hold):
 """
 from __future__ import annotations
 
+import math
 import os
 import re
-import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -113,7 +113,7 @@ def token_overlap(item, artifact_text):
     return sum(1 for t in toks if t in body), len(toks)
 
 
-def check_completion(item, proof_path, score) -> list[str]:
+def check_completion(item, proof_path, score, claimed_at=None) -> list[str]:
     """Pure predicate. Returns list of violations (empty == law-compliant)."""
     bad = []
     verdict, size = classify_proof_path(proof_path)
@@ -137,7 +137,66 @@ def check_completion(item, proof_path, score) -> list[str]:
         hit, total = token_overlap(item, text)
         if hit == 0:
             bad.append(f"L5 off-topic: 0/{total} task tokens found in artifact")
+        stale = check_artifact_postdates_claim(proof_path, claimed_at)
+        if stale:
+            bad.append(stale)
     return bad
+
+
+# Row 1939 (2026-10-23): the 2026-08-22 09:15:34 mass-autoclose closed 952 rows
+# in one second with proofs that predated the claim. These two laws make that
+# class visible at close time instead of only in v_bulk_closures afterwards.
+BATCH_SAME_SECOND_LIMIT = 20  # L7: one worker closing >= this many rows in one second
+
+
+def _parse_ts(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=timezone.utc)
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    text = str(value).strip().replace("Z", "+00:00")
+    if " " in text and "T" not in text:
+        text = text.replace(" ", "T", 1)
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def check_artifact_postdates_claim(proof_path, claimed_at) -> Optional[str]:
+    """L6: the proof artifact must be written at or after the claim.
+
+    Returns a violation string, or None when compliant or not checkable
+    (no claim time, unparsable time, or no local file)."""
+    claim = _parse_ts(claimed_at)
+    if claim is None or not looks_like_path(proof_path):
+        return None
+    local = Path(str(proof_path).strip())
+    if not local.is_file():
+        return None
+    mtime = datetime.fromtimestamp(local.stat().st_mtime, tz=timezone.utc)
+    if mtime < claim:
+        return (f"L6 proof artifact predates claim (mtime {mtime.isoformat()} < "
+                f"claimed_at {claim.isoformat()})")
+    return None
+
+
+def check_batch_closure(completions, limit: int = BATCH_SAME_SECOND_LIMIT) -> list[str]:
+    """L7: flag any worker that closes >= limit rows within the same second.
+
+    completions: iterable of mappings with worker and completed_at keys."""
+    buckets: dict = {}
+    for row in completions:
+        ts = _parse_ts(row.get("completed_at"))
+        if ts is None:
+            continue
+        key = (str(row.get("worker") or ""), ts.replace(microsecond=0).isoformat())
+        buckets[key] = buckets.get(key, 0) + 1
+    return [f"L7 batch closure: worker {w!r} closed {n} rows at {sec} (limit {limit})"
+            for (w, sec), n in sorted(buckets.items()) if n >= limit]
 
 
 def write_proof_first(task_id, raw_output, item: Optional[str] = None,
