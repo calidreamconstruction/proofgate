@@ -152,18 +152,21 @@ BATCH_SAME_SECOND_LIMIT = 20  # L7: one worker closing >= this many rows in one 
 def _parse_ts(value):
     if value is None or value == "":
         return None
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(float(value), tz=timezone.utc)
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    text = str(value).strip().replace("Z", "+00:00")
-    if " " in text and "T" not in text:
-        text = text.replace(" ", "T", 1)
     try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
+        if isinstance(value, (int, float)):
+            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        elif isinstance(value, datetime):
+            dt = value
+        else:
+            text = str(value).strip().replace("Z", "+00:00")
+            if " " in text and "T" not in text:
+                text = text.replace(" ", "T", 1)
+            dt = datetime.fromisoformat(text)
+        if dt.utcoffset() is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
         return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def check_artifact_postdates_claim(proof_path, claimed_at) -> Optional[str]:
