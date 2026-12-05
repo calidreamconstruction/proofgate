@@ -62,3 +62,38 @@ def test_real_proof_passes(tmp_path):
 def test_prose_path_is_not_a_path(tmp_path):
     bad = check_completion("deploy the api gateway", "I deployed it and it works great.", 9)
     assert any("not_a_path" in v for v in bad)
+
+
+def test_batch_closure_groups_equivalent_utc_offsets():
+    from proofgate.core import check_batch_closure
+
+    utc = {"worker": "worker-a", "completed_at": "2026-12-04T20:00:00Z"}
+    offset = {"worker": "worker-a", "completed_at": "2026-12-04T12:00:00-08:00"}
+    assert len(check_batch_closure([utc] * 10 + [offset] * 10)) == 1
+    other_worker = dict(offset, worker="worker-b")
+    assert check_batch_closure([utc] * 10 + [other_worker] * 10) == []
+    other_second = dict(offset, completed_at="2026-12-04T12:00:01-08:00")
+    assert check_batch_closure([utc] * 10 + [other_second] * 10) == []
+
+
+def test_invalid_epoch_does_not_crash_batch_closure():
+    from proofgate.core import _parse_ts, check_batch_closure
+
+    for value in (float("nan"), float("inf"), -float("inf"), 10**100, "invalid", None):
+        assert _parse_ts(value) is None
+        assert check_batch_closure([{"worker": "worker-a", "completed_at": value}]) == []
+
+
+def test_valid_timestamps_keep_one_canonical_instant():
+    from datetime import datetime, timezone, timedelta
+    from proofgate.core import _parse_ts
+
+    expected = datetime(2026, 12, 4, 20, tzinfo=timezone.utc)
+    for value in (
+        "2026-12-04T20:00:00Z",
+        "2026-12-04T12:00:00-08:00",
+        "2026-12-04 20:00:00",
+        expected.timestamp(),
+        expected.astimezone(timezone(timedelta(hours=-8))),
+    ):
+        assert _parse_ts(value).isoformat() == expected.isoformat()
